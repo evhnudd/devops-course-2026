@@ -246,3 +246,34 @@ docker compose up -d --build
 
 Особенность стенда: на хосте активен Hyper-V, VirtualBox работает через NEM. Ядро периодически зависало в initramfs на этапе «Loading essential drivers» (бенчмарк raid6). Добавлено в `/etc/default/grub`:
 `GRUB_CMDLINE_LINUX_DEFAULT="... modprobe.blacklist=raid6_pq,raid456,async_raid6_recov,btrfs"` и выполнен `sudo update-grub` (на LVM+ext4 эти модули не нужны).
+
+## 10. Ansible
+
+Конфигурация ВМ описана как код в каталоге `ansible/` репозитория. Рабочая копия — `~/devops-course-2026/ansible` в WSL.
+
+- Управляющий узел: WSL Ubuntu 24.04 на Windows-хосте, ansible-core 2.16.3, коллекции из `ansible/requirements.yml` (`ansible.posix` 1.6.2, `community.docker` 4.5.0, `community.general` 9.5.0).
+- Управляемый узел: `devops-vm`, адрес host-only `192.168.56.101`, SSH на порту 22.
+- Инвентарь:
+  - `inventory/bootstrap.ini` — первичный запуск от `student`;
+  - `inventory/prod.ini` — штатная работа от `devops` (используется по умолчанию через `ansible.cfg`).
+- Учётные записи:
+  - `student` — только для первого запуска: вход и sudo по паролю (`--ask-pass --ask-become-pass`); после применения роли `ssh` вход по паролю запрещён;
+  - `devops` — служебная учётная запись автоматизации: вход по ключу `~/.ssh/devops_vm`, sudo без пароля (`/etc/sudoers.d/devops`), член группы `docker`.
+- Роли:
+  - `base` — проверка платформы (Ubuntu 24.04 amd64), базовые пакеты, репозиторий Docker (deb822), Docker Engine;
+  - `ssh` — пользователь `devops` и его ключ, sudo, ужесточение SSH (`/etc/ssh/sshd_config.d/00-ansible-hardening.conf`), UFW: входящие только 22/tcp и 80/tcp;
+  - `nginx` — Nginx как обратный прокси на приложение, отключение сайта по умолчанию, проверка `nginx -t` перед reload;
+  - `app` — загрузка проверенного образа по полному SHA и запуск контейнера, ожидание успешного `/health`.
+- Приложение: образ `ghcr.io/evhnudd/devops-ci-app:c7d3971bab09e6a5f6f0ff971c0ca1fd4451e777` (полный SHA коммита `main`, прошедшего CI), контейнер `devops-ci-app`, порт 5000 опубликован только на `127.0.0.1`; снаружи сервис доступен через Nginx на порту 80.
+- Проверка состояния: `GET /health` → `{"status":"ok"}`.
+
+Команды (из каталога `ansible/`):
+
+```bash
+ansible-galaxy collection install -r requirements.yml
+ansible-playbook -i inventory/bootstrap.ini site.yml --ask-pass --ask-become-pass   # первичный запуск
+ansible-playbook site.yml                                                            # повторный запуск, ожидается changed=0
+ansible-playbook verify.yml                                                          # аудит состояния
+```
+
+Смена версии приложения — изменение `app_tag` в `group_vars/all.yml` на полный SHA другого зелёного коммита и повторный запуск `site.yml`. Если образа с таким тегом нет, запуск останавливается на задаче `Pull reviewed application image`, а работающий контейнер не затрагивается.
